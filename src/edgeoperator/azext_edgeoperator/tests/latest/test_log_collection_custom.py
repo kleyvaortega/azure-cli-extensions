@@ -22,7 +22,7 @@ from azure.cli.core.azclierror import (
 from knack.log import get_logger
 from requests import Response
 
-from azext_edgeoperator._format import transform_log_collection_list
+from azext_edgeoperator._format import transform_log_collection_list, transform_log_collection_output
 from azext_edgeoperator.commands import load_command_table
 from azext_edgeoperator.custom import (
     API_VERSION,
@@ -188,7 +188,12 @@ class LogCollectionCustomTest(TestCase):
         return _response(headers={"Azure-AsyncOperation": STATUS_URL, "Retry-After": retry_after})
 
     def _completed_collection(self):
-        job = {"id": JOB_RESOURCE_ID, "name": JOB_ID, "properties": {"provisioningState": "Succeeded"}}
+        job = {"id": JOB_RESOURCE_ID, "name": JOB_ID, "properties": {
+            "provisioningState": "Succeeded",
+            "fromDate": "2026-01-01T00:00:00Z", "toDate": "2026-01-02T00:00:00Z",
+            "startTime": "2026-01-02T01:00:00Z", "endTime": "2026-01-02T01:02:00Z",
+            "collectionTime": "2026-01-02T01:00:01Z", "collectionEndTime": "2026-01-02T01:01:59Z",
+        }}
         self.send_raw_request.side_effect = [
             self._accepted(),
             _response({"status": "Succeeded", "properties": {"resourceId": JOB_RESOURCE_ID}}),
@@ -306,6 +311,13 @@ class LogCollectionCustomTest(TestCase):
                     self.send_raw_request.reset_mock()
                     self.sleep.reset_mock()
                     job = self._completed_collection()
+                    expected_job = {"id": JOB_RESOURCE_ID, "name": JOB_ID, "properties": {
+                        "provisioningState": "Succeeded",
+                        "logRangeStartTime": "2026-01-01T00:00:00Z", "logRangeEndTime": "2026-01-02T00:00:00Z",
+                        "jobStartTime": "2026-01-02T01:00:00Z", "jobEndTime": "2026-01-02T01:02:00Z",
+                        "collectionStartTime": "2026-01-02T01:00:01Z",
+                        "collectionEndTime": "2026-01-02T01:01:59Z",
+                    }}
                     args = [
                         "aldo", "log-collection", command,
                         "--from-date", "2026-01-01T00:00:00Z", "--to-date", "2026-01-02T00:00:00Z",
@@ -334,19 +346,47 @@ class LogCollectionCustomTest(TestCase):
                             "aldo", "log-collection", "wait", "--operation-status-url",
                             STATUS_URL.split("&")[0], "--output", "json",
                         ], out_file=output), 0)
-                        self.assertEqual(json.loads(output.getvalue()), job)
+                        self.assertEqual(json.loads(output.getvalue()), expected_job)
                         self.assertEqual(self.send_raw_request.call_count, 3)
                         self.sleep.assert_called_once_with(2)
                         continue
 
                     self.assertEqual(cli.invoke(args, out_file=output), 0)
 
-                    self.assertEqual(json.loads(output.getvalue()), job)
+                    self.assertEqual(json.loads(output.getvalue()), expected_job)
                     self.assertNotIn(STATUS_URL, output.getvalue())
                     self.assertEqual(self.send_raw_request.call_count, 3)
                     self.assertEqual(self.send_raw_request.call_args_list[1].args[1:], ("GET", STATUS_URL))
                     self.sleep.assert_called_once_with(5)
                     self.send_raw_request.reset_mock(side_effect=True)
+                    for read_args, response_body, expected in (
+                        (["show", "--job-id", JOB_ID], job, expected_job),
+                        (["list", "--from-date", "2026-01-01T00:00:00Z"], {"value": [job]}, [expected_job]),
+                    ):
+                        self.send_raw_request.return_value = _response(response_body)
+                        output = io.StringIO()
+                        self.assertEqual(cli.invoke([
+                            "aldo", "log-collection",
+                        ] + read_args + ["--output", "json"], out_file=output), 0)
+                        self.assertEqual(json.loads(output.getvalue()), expected)
+                        if read_args[0] == "list":
+                            output = io.StringIO()
+                            self.assertEqual(cli.invoke([
+                                "aldo", "log-collection",
+                            ] + read_args + ["--output", "table"], out_file=output), 0)
+                            self.assertEqual(output.getvalue().splitlines()[0].split(), [
+                                "Name", "ProvisioningState", "StartTime", "EndTime",
+                            ])
+                            self.assertIn("2026-01-02T01:00:00Z", output.getvalue())
+                            self.assertIn("2026-01-02T01:02:00Z", output.getvalue())
+                    self.send_raw_request.return_value = _response(job)
+                    output = io.StringIO()
+                    self.assertEqual(cli.invoke([
+                        "aldo", "log-collection", "show", "--job-id", JOB_ID,
+                        "--query", "properties.jobStartTime", "--output", "tsv",
+                    ], out_file=output), 0)
+                    self.assertEqual(output.getvalue().strip(), "2026-01-02T01:00:00Z")
+                    self.send_raw_request.reset_mock()
                     for obsolete_args in (
                         ["--job-id", JOB_ID], ["--name", JOB_ID], ["-n", JOB_ID],
                         ["--created"], ["--deleted"], ["--updated"], ["--exists"],
@@ -633,7 +673,7 @@ class LogCollectionCustomTest(TestCase):
         rows = transform_log_collection_list([{
             "name": JOB_ID,
             "properties": {"provisioningState": "Succeeded", "state": "Completed", "jobType": "OnDemand",
-                           "startTime": "2026-01-01T00:00:00Z", "endTime": None},
+                           "jobStartTime": "2026-01-01T00:00:00Z", "jobEndTime": None},
         }, {"name": "job-without-properties"}])
 
         self.assertEqual(list(rows[0].items()), [
@@ -642,6 +682,45 @@ class LogCollectionCustomTest(TestCase):
         ])
         self.assertEqual(rows[1]["Name"], "job-without-properties")
         self.assertIsNone(rows[1]["State"])
+
+    def test_job_output_renames_timestamps_without_changing_other_fields_or_source(self):
+        job = {"id": JOB_RESOURCE_ID, "name": JOB_ID, "type": "Microsoft.EdgeOperator/logCollections",
+               "properties": {
+                   "fromDate": "requested-start", "toDate": "requested-end",
+                   "startTime": "job-start", "endTime": "job-end",
+                   "collectionTime": "collection-start", "collectionEndTime": "collection-end",
+                   "provisioningState": "Succeeded", "uploadDetails": {"uploadStartTime": "upload-start"},
+                   "futureProperty": {"startTime": "not-a-job-timestamp"},
+               }}
+        original = deepcopy(job)
+
+        result = transform_log_collection_output(job)
+
+        self.assertEqual(result, {
+            "id": JOB_RESOURCE_ID, "name": JOB_ID, "type": "Microsoft.EdgeOperator/logCollections",
+            "properties": {
+                "logRangeStartTime": "requested-start", "logRangeEndTime": "requested-end",
+                "jobStartTime": "job-start", "jobEndTime": "job-end",
+                "collectionStartTime": "collection-start", "collectionEndTime": "collection-end",
+                "provisioningState": "Succeeded", "uploadDetails": {"uploadStartTime": "upload-start"},
+                "futureProperty": {"startTime": "not-a-job-timestamp"},
+            },
+        })
+        self.assertEqual(job, original)
+
+    def test_job_output_preserves_missing_and_null_timestamps_in_lists(self):
+        jobs = [{"name": JOB_ID, "properties": {"startTime": "job-start", "endTime": None}},
+                {"name": "without-properties"}, {"properties": None}, {"properties": {}}]
+        original = deepcopy(jobs)
+
+        self.assertEqual(transform_log_collection_output(jobs), [
+            {"name": JOB_ID, "properties": {"jobStartTime": "job-start", "jobEndTime": None}},
+            {"name": "without-properties"}, {"properties": None}, {"properties": {}},
+        ])
+        self.assertEqual(jobs, original)
+        accepted = {"status": "Accepted", "operationStatusUrl": STATUS_URL}
+        self.assertEqual(transform_log_collection_output(accepted), accepted)
+        self.assertIsNone(transform_log_collection_output(None))
 
     def test_command_groups_preserve_existing_commands_and_add_only_log_collection(self):
         loader = MagicMock()
@@ -652,7 +731,7 @@ class LogCollectionCustomTest(TestCase):
             call("aldo system-readiness"),
             call("aldo observability-configuration"),
             call("aldo system-configuration"),
-            call("aldo log-collection"),
+            call("aldo log-collection", transform=transform_log_collection_output),
         ])
         group = loader.command_group.return_value.__enter__.return_value
         group.custom_command.assert_any_call("collect", "collect_logs")

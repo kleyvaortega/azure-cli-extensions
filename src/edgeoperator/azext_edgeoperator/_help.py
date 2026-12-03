@@ -66,7 +66,10 @@ helps["aldo system-configuration create"] = """
 helps["aldo log-collection"] = """
     type: group
     short-summary: Collect ALDO logs and manage log collection jobs.
-    long-summary: The current subscription must be the Operator subscription.
+    long-summary: >-
+        The current subscription must be the Operator subscription.
+        Returned job properties use logRangeStartTime/logRangeEndTime for the requested log window,
+        jobStartTime/jobEndTime for job timestamps, and collectionStartTime/collectionEndTime for collection timestamps.
 """
 
 helps["aldo log-collection collect"] = """

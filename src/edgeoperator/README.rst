@@ -55,6 +55,33 @@ The commands use the public `Microsoft.EdgeOperator LogCollections REST API spec
 at commit ``301e9ae1f39ceef22c00ddcb169b2635ae3e71c4`` (API version ``2026-06-01-preview``).
 Log collection commands require the Operator subscription.
 
+Job timestamp names
+-------------------
+
+The CLI uses the following names inside job ``properties`` to distinguish the requested
+log window, job timestamps, and collection timestamps:
+
+======================= =======================
+REST API field          CLI output field
+======================= =======================
+``fromDate``            ``logRangeStartTime``
+``toDate``              ``logRangeEndTime``
+``startTime``           ``jobStartTime``
+``endTime``             ``jobEndTime``
+``collectionTime``      ``collectionStartTime``
+``collectionEndTime``   ``collectionEndTime``
+======================= =======================
+
+This mapping applies to jobs returned by ``collect``, ``collect-indirect``, ``wait``,
+``show``, and ``list``, including existing jobs. Azure CLI still sorts JSON keys
+alphabetically, placing each End field before its corresponding Start field.
+Use the CLI names in ``--query`` expressions, for example
+``--query properties.jobStartTime``. The ARM envelope and other properties are
+preserved; missing timestamps remain absent and null timestamps remain null.
+The API schema, request bodies, and ``--no-wait`` acceptance response are unchanged.
+The compact ``list --output table`` view retains its existing columns; ``StartTime``
+and ``EndTime`` display the job timestamps.
+
 Recording scenario tests
 ------------------------
 

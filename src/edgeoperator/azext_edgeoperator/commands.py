@@ -3,7 +3,7 @@
 # Licensed under the MIT License. See License.txt in the project root for license information.
 # --------------------------------------------------------------------------------------------
 
-from azext_edgeoperator._format import transform_log_collection_list
+from azext_edgeoperator._format import transform_log_collection_list, transform_log_collection_output
 
 
 def load_command_table(self, _):
@@ -17,7 +17,7 @@ def load_command_table(self, _):
         group.custom_show_command("show", "show_system_configuration")
         group.custom_command("create", "create_system_configuration")
 
-    with self.command_group("aldo log-collection") as group:
+    with self.command_group("aldo log-collection", transform=transform_log_collection_output) as group:
         group.custom_command("collect", "collect_logs")
         group.custom_command("collect-indirect", "collect_logs_indirect")
         group.custom_show_command("show", "show_log_collection")
